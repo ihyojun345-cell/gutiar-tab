@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>기타 악보 합치기 (오선+타브)</title>
+<meta name="claude:search" content="기타 악보 사진이나 캡처 이미지 최대 30장에서 타브 영역을 기준으로 위쪽 오선까지 함께 인식해 마디 단위로 잘라 내고, 줄 간격과 마디 폭, 박자표를 통일해 오선과 타브가 모두 있는 한 장의 악보 이미지(PNG)로 다시 배치해 주는 도구입니다. 마디를 끄거나 순서를 바꿀 수 있습니다. 흑백 악보가 보이는 단순한 카드형 화면입니다.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#faf8f5;--card:#fff;--fg:#1f1d1a;--mute:#7a746b;--line:#e4dfd7;--acc:#c2410c;--err:#b91c1c;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#171513;--card:#211e1b;--fg:#f1ede6;--mute:#a39b8f;--line:#38332d;--acc:#fb923c;--err:#f87171;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif}
+main{max-width:760px;margin:0 auto;padding:16px}
+h1{font-size:20px;margin:4px 0 2px}
+p.sub{color:var(--mute);margin:0 0 14px;font-size:13px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;margin-bottom:10px}
+.head{display:flex;align-items:center;gap:6px;margin-bottom:6px;font-weight:600;font-size:13px}
+.head span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.st{font-weight:400;color:var(--mute);font-size:12px;flex:none!important}
+.st.err{color:var(--err)}
+button,select{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:8px;padding:6px 10px;cursor:pointer}
+button.main{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
+button:disabled{opacity:.5}
+img.th{display:block;max-width:100%;max-height:90px;border-radius:6px;margin-bottom:6px;border:1px solid var(--line)}
+.strip{display:flex;gap:6px;overflow-x:auto;padding-bottom:4px}
+.strip canvas{height:60px;width:auto;flex:none;background:#fff;border:2px solid var(--acc);border-radius:4px;cursor:pointer}
+.strip canvas.off{opacity:.25;border-color:var(--line)}
+.strip canvas.warn{border-color:var(--err)}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
+.bar label{font-size:13px;color:var(--mute)}
+.info{font-size:12px;color:var(--mute);margin-top:6px}
+#out{display:block;width:100%;height:auto;background:#fff;border:1px solid var(--line);border-radius:6px}
+input[type=file]{display:none}
+</style>
+</head>
+<body>
+<main>
+<h1>🎸 기타 악보 합치기</h1>
+<p class="sub">악보 이미지(최대 30장)에서 타브 위치를 찾고, 그 위의 오선까지 마디별로 잘라 마디 크기와 박자표를 통일한 한 장의 악보로 다시 배치합니다.</p>
+<details class="card" id="cfg" style="padding:10px 12px;margin:10px 0"><summary>⚙ 설정 (API 키)</summary>
+<div class="bar"><label>API 키 <input id="key" type="password" placeholder="sk-ant-..." autocomplete="off" style="width:200px;padding:6px;border:1px solid var(--line);border-radius:6px"></label>
+<label>모델 <select id="model"><option value="claude-sonnet-5-5">Sonnet 5.5 (빠름)</option><option value="claude-opus-5-5">Opus 5.5 (더 정확)</option></select></label></div>
+<div class="info">키는 이 기기에만 저장되고 인식할 때 Anthropic 서버로만 전송됩니다. 인식 비용은 이 키로 청구됩니다.</div></details>
+<div class="bar">
+  <button class="main" id="pick">이미지 올리기</button>
+  <button id="extract" disabled>타브 인식</button>
+  <input type="file" id="file" accept="image/*" multiple>
+</div>
+<div class="info" id="note"></div>
+<div id="list" style="margin-top:10px"></div>
+<div class="bar">
+  <label>줄 수 <select id="strings"><option>6</option><option>4</option><option>7</option></select></label>
+  <label>구성 <select id="mode"><option value="1">오선 + 타브</option><option value="0">타브만</option></select></label>
+  <label>한 줄당 마디 <select id="perRow"><option>2</option><option>3</option><option selected>4</option><option>5</option><option>6</option></select></label>
+</div>
+<div class="card">
+  <div class="head"><span>합친 악보</span><button class="main" id="save">이미지로 저장</button></div>
+  <canvas id="out"></canvas>
+  <div class="info" id="info"></div>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const MAX=30,T=28; /* T: 출력 악보의 줄 간격(px, 2배 해상도) */
+let items=[],uid=0,sample=null,dl=null,running=false;
+const mk=(w,h)=>{const c=document.createElement("canvas");c.width=w;c.height=h;const g=c.getContext("2d");g.fillStyle="#fff";g.fillRect(0,0,w,h);return c;};
+
+/* ---------- 이미지 준비 ---------- */
+async function loadImg(file){
+  const bmp=await createImageBitmap(file);
+  const s=Math.min(1,2600/Math.max(bmp.width,bmp.height));
+  const cv=mk(Math.round(bmp.width*s),Math.round(bmp.height*s));
+  cv.getContext("2d").drawImage(bmp,0,0,cv.width,cv.height);
+  const blob=await new Promise(r=>cv.toBlob(r,"image/jpeg",.95));
+  return {cv,blob};
+}
+function gray(cv){
+  const w=cv.width,h=cv.height,d=cv.getContext("2d").getImageData(0,0,w,h).data,g=new Uint8Array(w*h),hist=new Array(256).fill(0);
+  for(let i=0;i<w*h;i++){const v=(d[i*4]*77+d[i*4+1]*150+d[i*4+2]*29)>>8;g[i]=v;hist[v]++;}
+  let tot=w*h,sum=0;for(let i=0;i<256;i++)sum+=i*hist[i];
+  let sb=0,wb=0,best=0,thr=128;
+  for(let t=0;t<256;t++){wb+=hist[t];if(!wb)continue;const wf=tot-wb;if(!wf)break;sb+=t*hist[t];const mb=sb/wb,mf=(sum-sb)/wf,v=wb*wf*(mb-mf)**2;if(v>best){best=v;thr=t;}}
+  return {g,w,h,thr};
+}
+
+/* ---------- 정밀 보정: 오선과 마디선 위치를 픽셀에서 찾아 맞춤 ---------- */
+function snapStaff(A,top,bot,x0,x1,n){
+  const {g,w,h,thr}=A,win=Math.round(.05*h),ya=Math.max(0,Math.round(top)-win),yb=Math.min(h-1,Math.round(bot)+win),fr=[];
+  for(let y=ya;y<=yb;y++){let c=0,t=0;for(let x=x0;x<x1;x+=2){t++;if(g[y*w+x]<=thr)c++;}fr.push(t?c/t:0);}
+  const cent=[];let s=-1;
+  for(let i=0;i<=fr.length;i++){const on=i<fr.length&&fr[i]>.4;if(on&&s<0)s=i;if(!on&&s>=0){cent.push(ya+(s+i-1)/2);s=-1;}}
+  return (cent.length>=n-1&&cent.length<=n+1)?[cent[0],cent[cent.length-1]]:[top,bot];
+}
+function snapBar(A,x,y0,y1){
+  const {g,w,thr}=A,win=Math.round(.025*w),xa=Math.max(1,Math.round(x)-win),xb=Math.min(w-2,Math.round(x)+win),fr=[];
+  for(let c=xa;c<=xb;c++){let k=0,t=0;for(let y=Math.round(y0);y<=y1;y++){t++;if(g[y*w+c]<=thr)k++;}fr.push(k/t);}
+  let m=0,mi=0;fr.forEach((v,i)=>{if(v>m){m=v;mi=i;}});
+  if(m<.7)return {a:x,b:x,bad:1};
+  let a=mi,b=mi;while(a>0&&fr[a-1]>m*.6)a--;while(b<fr.length-1&&fr[b+1]>m*.6)b++;
+  return {a:xa+a,b:xa+b};
+}
+
+/* ---------- 픽셀 검사: 빠진 마디선 찾기 / 빈 마디·잘린 음표 확인 ---------- */
+function findBars(A,yt,yb,xa,xb,sp){
+  const {g,w,thr}=A,h=Math.max(1,yb-yt),out=[];let s=-1;
+  for(let x=Math.max(0,xa);x<=xb+1;x++){
+    let on=false;
+    if(x<=xb&&x<w){let c=0;for(let y=Math.round(yt);y<=yb;y++)if(g[y*w+x]<=thr)c++;on=c/h>.92;}
+    if(on&&s<0)s=x;
+    if(!on&&s>=0){if(x-s<=sp*.8)out.push({a:s,b:x-1});s=-1;}
+  }
+  return out;
+}
+function inkScan(A,x0,x1,yt,yb,sp,n){
+  const {g,w,h,thr}=A,ln=[];for(let k=0;k<n;k++)ln.push(yt+k*sp);
+  const on=y=>ln.some(l=>Math.abs(y-l)<=Math.max(2,sp*.12));
+  const ya=Math.max(0,Math.round(yt-sp*.6)),y2=Math.min(h-1,Math.round(yb+sp*.6)),xa=Math.max(0,Math.round(x0)),xb=Math.min(w-1,Math.round(x1));
+  let tot=0,L=0,R=0;
+  for(let y=ya;y<=y2;y++){if(on(y))continue;for(let x=xa;x<=xb;x++){if(g[y*w+x]<=thr){tot++;if(x-xa<2)L++;if(xb-x<2)R++;}}}
+  return {tot,L,R};
+}
+/* ---------- 잘라서 같은 크기 기준으로 확대/축소 ---------- */
+const PT=1.7*T,PB=1.2*T;
+function crop(cv,x0,y0,x1,y1,s,H){
+  const c=mk(Math.max(1,Math.round((x1-x0)*s)),H),g=c.getContext("2d");
+  const sx=Math.max(0,x0),sy=Math.max(0,y0),ex=Math.min(cv.width,x1),ey=Math.min(cv.height,y1);
+  g.imageSmoothingQuality="high";
+  if(ex>sx&&ey>sy)g.drawImage(cv,sx,sy,ex-sx,ey-sy,(sx-x0)*s,(sy-y0)*s,(ex-sx)*s,(ey-sy)*s);
+  return c;
+}
+const SM_T=3.2,SM_B=2.4; /* 오선 위·아래 여백(오선 간격 단위) */
+function extract(A,cv,sys,n){
+  const w=cv.width,h=cv.height,X=v=>v/1000*w,Y=v=>v/1000*h,H=Math.round(PT+(n-1)*T+PB);
+  const L=X(sys.left),R=X(sys.right),xa=Math.max(0,Math.round(L)),xb=Math.min(w-1,Math.round(R));
+  const [yt,yb]=snapStaff(A,Y(sys.top),Y(sys.bottom),xa,xb,n);
+  const sp=(yb-yt)/(n-1),s=T/sp;
+  if(!(sp>3))return {ms:[]};
+  /* 타브 위쪽 오선 */
+  let st=null,spS=0;
+  if(Number.isFinite(sys.staff_top)&&Number.isFinite(sys.staff_bottom)&&Y(sys.staff_bottom)<yt-sp){
+    const q=snapStaff(A,Y(sys.staff_top),Y(sys.staff_bottom),xa,xb,5);
+    spS=(q[1]-q[0])/4;
+    if(spS>3&&q[1]<yt-sp*.5)st={a:q[0],b:q[1]};
+  }
+  const HS=st?Math.round((SM_T+4+SM_B)*spS*s):0;
+  const cropS=(x0,x1)=>crop(cv,x0,st.a-SM_T*spS,x1,st.b+SM_B*spS,s,HS);
+  const inner=(sys.bars||[]).filter(b=>b>sys.left+15&&b<sys.right-15).sort((a,b)=>a-b);
+  const lb=snapBar(A,X(sys.left),yt,yb),rb=snapBar(A,X(sys.right),yt,yb);
+  const cand=[...inner.map(X).map(x=>snapBar(A,x,yt,yb)).filter(b=>!b.bad),...findBars(A,yt,yb,Math.round(lb.b+sp*1.5),Math.round(rb.a-sp*1.5),sp)].filter(b=>b.a>lb.b+sp*1.5&&b.b<rb.a-sp*1.5).sort((p,q)=>p.a-q.a);
+  const mid=[];
+  for(const b of cand){const l=mid[mid.length-1];if(l&&b.a-l.b<sp*1.5)l.b=Math.max(l.b,b.b);else mid.push({a:b.a,b:b.b});}
+  const bars=[lb,...mid,rb];
+  const ms=[];
+  for(let i=0;i<bars.length-1;i++){
+    let x0=bars[i].b+2;
+    if(i===0&&sys.notes_start!=null)x0=Math.max(x0,X(sys.notes_start));
+    const x1=bars[i+1].a-2;
+    if(x1-x0<sp*1.5)continue;
+    const k=inkScan(A,x0,x1,yt,yb,sp,n),wn=[];
+    if(k.tot<sp*sp*.15)wn.push("비어 있음(쉼표뿐이거나 인식 누락)");
+    if(k.L>sp*.4||k.R>sp*.4)wn.push("가장자리 음표 잘림 가능");
+    if((i===0&&lb.bad)||(i===bars.length-2&&rb.bad))wn.push("바깥 마디선 불확실");
+    ms.push({c:crop(cv,x0,yt-PT/s,x1,yb+PB/s,s,H),s:st?cropS(x0,x1):null,r:st?spS/sp:1,warn:wn.join(", ")});
+  }
+  let ts=null,cl=null,tm=null;
+  if(sys.clef_right!=null&&sys.notes_start!=null&&sys.notes_start-sys.clef_right>12)
+    ts=crop(cv,X(sys.clef_right),yt-PT/s,X(sys.notes_start)-2,yb+PB/s,s,H);
+  if(st){
+    const hr=Number.isFinite(sys.staff_head_right)?X(sys.staff_head_right):null,ns=sys.notes_start!=null?X(sys.notes_start):null;
+    if(hr!=null&&hr>xa+8){cl=cropS(xa+2,hr);if(ns!=null&&ns-hr>10)tm=cropS(hr,ns-2);}
+  }
+  return {ms,ts,cl,tm,r:st?spS/sp:1};
+}
+
+/* ---------- Claude로 타브 영역 찾기 ---------- */
+const PROMPT=n=>`이 이미지는 기타 악보입니다. TAB(타브) 영역을 기준으로 각 단(system)을 찾고, 같은 단에서 타브 바로 위에 있는 5선 오선 악보의 위치도 함께 알려 주세요. 설명이나 코드블록 없이 JSON만 출력합니다.
+좌표는 모두 0~1000 정수이며 x는 이미지 너비, y는 이미지 높이에 대한 비율입니다.
+형식: {"systems":[{"top":..,"bottom":..,"left":..,"right":..,"clef_right":..,"notes_start":..,"bars":[..],"staff_top":..,"staff_bottom":..,"staff_head_right":..}]}
+- systems: 이미지 위에서 아래 순서의 단. 타브는 가로선 ${n}줄입니다.
+- top, bottom: 타브의 맨 위 가로선과 맨 아래 가로선의 y.
+- left, right: 타브 가로선이 시작하고 끝나는 x.
+- clef_right: 왼쪽 TAB 글자가 끝나는 x. TAB 글자가 없으면 left와 같은 값.
+- notes_start: 박자표(4/4 등)가 있으면 그 오른쪽 끝, 없으면 clef_right 근처에서 첫 음표나 숫자가 시작되기 직전의 x.
+- bars: left와 right 사이에 있는 마디 세로선들의 x(오름차순). 없으면 빈 배열.
+- staff_top, staff_bottom: 그 타브 바로 위 오선(5선)의 맨 위 선과 맨 아래 선의 y. 위에 오선이 없으면 null.
+- staff_head_right: 오선의 음자리표(와 조표)가 끝나는 x. 박자표가 없으면 notes_start와 같은 값. 오선이 없으면 null.
+- 가사, 코드 다이어그램은 포함하지 마세요. 타브가 없으면 {"systems":[]}.`;
+const VERIFY=(n,d)=>`두 번째 검사입니다. 첫 번째 이미지는 원본 악보, 두 번째 이미지는 같은 악보 위에 1차 인식 결과를 겹쳐 그린 것입니다. (빨간 사각형=타브 범위, 파란 세로선=마디선, 초록 세로선=첫 음표 시작 위치, 주황 사각형=오선 범위, S번호=단 번호)
+1차 결과 JSON: ${JSON.stringify(d)}
+원본을 기준으로 하나씩 확인하고 틀린 곳을 고쳐 주세요: ① 빠진 단이 없는지 ② 빠진 마디선, 또는 음표 기둥이나 글자를 마디선으로 잘못 잡은 곳이 없는지 ③ 타브 가로선 ${n}줄의 맨 위/맨 아래 y가 정확한지 ④ 오선(5선) 범위가 정확한지 ⑤ 박자표와 TAB 글자 끝 위치가 정확한지.
+설명 없이 1차와 같은 형식의 JSON만 출력합니다. 맞는 값은 그대로 두세요.`;
+function overlayBlob(cv,d){
+  const w=cv.width,h=cv.height,c=mk(w,h),g=c.getContext("2d"),X=v=>v/1000*w,Y=v=>v/1000*h,lw=Math.max(2,w/700);
+  g.drawImage(cv,0,0);g.lineWidth=lw;g.font=Math.round(w/45)+"px sans-serif";
+  (d.systems||[]).forEach((s,i)=>{
+    if(![s.top,s.bottom,s.left,s.right].every(Number.isFinite))return;
+    g.strokeStyle="#e00";g.strokeRect(X(s.left),Y(s.top),X(s.right)-X(s.left),Y(s.bottom)-Y(s.top));
+    g.strokeStyle="#06f";(s.bars||[]).forEach(b=>{g.beginPath();g.moveTo(X(b),Y(s.top)-lw*4);g.lineTo(X(b),Y(s.bottom)+lw*4);g.stroke();});
+    if(Number.isFinite(s.notes_start)){g.strokeStyle="#0a0";g.beginPath();g.moveTo(X(s.notes_start),Y(s.top));g.lineTo(X(s.notes_start),Y(s.bottom));g.stroke();}
+    if(Number.isFinite(s.staff_top)&&Number.isFinite(s.staff_bottom)){g.strokeStyle="#f80";g.strokeRect(X(s.left),Y(s.staff_top),X(s.right)-X(s.left),Y(s.staff_bottom)-Y(s.staff_top));}
+    g.fillStyle="#e00";g.fillText("S"+(i+1),Math.max(2,X(s.left)-w/30),Y(s.top)+lw*6);
+  });
+  return new Promise(r=>c.toBlob(r,"image/jpeg",.9));
+}
+async function readOne(it){
+  it.status="busy";it.error="";render();
+  try{
+    const n=+$("strings").value;
+    const ask=async(p,imgs)=>{const r=await sample(p,{images:imgs,cache:false,modelTier:"complex"});const m=r.text.match(/\{[\s\S]*\}/);return JSON.parse(m[0]);};
+    it.phase="1/2 타브 위치 찾는 중…";render();
+    const d1=await ask(PROMPT(n),[it.blob]);
+    let data=d1;it.checked=false;
+    it.phase="2/2 결과 다시 검사하는 중…";render();
+    try{
+      const ov=await overlayBlob(it.cv,d1);
+      const d2=await ask(VERIFY(n,d1),[it.blob,ov]);
+      if(Array.isArray(d2.systems)&&d2.systems.length){data=d2;it.checked=true;}
+    }catch(e2){if(e2&&e2.code==="rate_limited")throw e2;}
+    const A=gray(it.cv),meas=[];let head=null;
+    const systems=(data.systems||[]).filter(s=>[s.top,s.bottom,s.left,s.right].every(Number.isFinite)).sort((a,b)=>a.top-b.top);
+    for(const s of systems){const e=extract(A,it.cv,s,n);meas.push(...e.ms.map(x=>({...x,off:false})));if(!head&&(e.ts||e.cl))head={ts:e.ts,cl:e.cl,tm:e.tm,r:e.r};}
+    if(!meas.length)throw new Error("none");
+    it.measures=meas;it.head=head;it.status="done";it.phase="";it.warns=meas.filter(x=>x.warn).length;
+  }catch(e){
+    it.status="err";it.error=e&&e.code==="rate_limited"?"요청 한도 초과, 잠시 후 다시":(e&&(e.status===401||e.status===403)?"API 키를 확인해 주세요":(e&&e.status?"서버 오류 "+e.status:"타브를 찾지 못함"));
+  }
+  render();
+}
+
+/* ---------- 목록 ---------- */
+const LABEL={wait:"대기 중",busy:"인식 중…",done:"완료"};
+function render(){
+  const list=$("list");list.innerHTML="";
+  items.forEach((it,i)=>{
+    const c=document.createElement("div");c.className="card";
+    const h=document.createElement("div");h.className="head";
+    const t=document.createElement("span");t.textContent=(i+1)+". "+it.name;
+    const st=document.createElement("span");st.className="st"+(it.status==="err"?" err":"");
+    st.textContent=it.status==="done"?it.measures.filter(m=>!m.off).length+"마디"+(it.checked?"":" · 1차만")+(it.warns?" · ⚠"+it.warns:""):(it.status==="err"?it.error:(it.status==="busy"&&it.phase)||LABEL[it.status]);
+    h.append(t,st);
+    [["↑","up"],["↓","down"],["삭제","del"]].forEach(([txt,a])=>{
+      const b=document.createElement("button");b.textContent=txt;
+      b.onclick=()=>{
+        if(a==="del")items.splice(i,1);
+        if(a==="up"&&i>0)[items[i-1],items[i]]=[items[i],items[i-1]];
+        if(a==="down"&&i<items.length-1)[items[i+1],items[i]]=[items[i],items[i+1]];
+        render();
+      };
+      h.append(b);
+    });
+    c.append(h);
+    const im=document.createElement("img");im.className="th";im.src=it.thumb;im.alt="";c.append(im);
+    if(it.measures){
+      const sp=document.createElement("div");sp.className="strip";
+      it.measures.forEach(m=>{
+        const k=document.createElement("canvas"),sh=m.s?m.s.height:0;k.width=m.c.width/2;k.height=(sh+m.c.height)/2;
+        const kg=k.getContext("2d");if(m.s)kg.drawImage(m.s,0,0,k.width,sh/2);kg.drawImage(m.c,0,sh/2,k.width,m.c.height/2);
+        k.className=m.off?"off":(m.warn?"warn":"");k.title=(m.warn?"⚠ "+m.warn+" · ":"")+"탭하면 이 마디를 빼거나 다시 넣습니다";
+        k.onclick=()=>{m.off=!m.off;render();};
+        sp.append(k);
+      });
+      c.append(sp);
+    }
+    list.append(c);
+  });
+  const pending=items.filter(x=>x.status==="wait"||x.status==="err").length;
+  $("extract").disabled=!sample||running||!pending;
+  $("extract").textContent=pending?"타브 인식 ("+pending+")":"타브 인식";
+  compose();
+}
+
+/* ---------- 한 장으로 다시 배치 ---------- */
+function compose(){
+  const n=+$("strings").value,per=+$("perRow").value,cv=$("out");
+  const ms=items.flatMap(it=>(it.measures||[]).filter(m=>!m.off));
+  if(!ms.length){cv.width=1;cv.height=1;cv.style.display="none";$("info").textContent="아직 인식된 마디가 없습니다. 이미지를 올리고 타브 인식을 눌러 주세요.";return;}
+  cv.style.display="block";
+  const ws=ms.map(m=>m.c.width).sort((a,b)=>a-b),med=ws[ws.length>>1],pad=T*.35;
+  const W=Math.round(Math.min(ws[ws.length-1],med*1.5)+pad*2);
+  const hd=items.map(i=>i.head).find(Boolean)||{};
+  const hasS=$("mode").value==="1"&&ms.some(m=>m.s);
+  const rr=ms.filter(m=>m.s).map(m=>m.r).sort((a,b)=>a-b),R=rr.length?rr[rr.length>>1]:1,TS=T*R;
+  const SH=hasS?Math.round((SM_T+4+SM_B)*TS):0,sg=hasS?T*.3:0,kH=hd.r?R/hd.r:1;
+  const M=T*1.2,H=Math.round(PT+(n-1)*T+PB),RH=SH+sg+H,gap=T*1.2;
+  const clefW=Math.max(T*2.2,hasS&&hd.cl?hd.cl.width*kH+T*.3:0);
+  const tsw=Math.max(hd.ts?hd.ts.width:0,hasS&&hd.tm?hd.tm.width*kH:0),tsW=tsw?tsw+T*.5:T*.3;
+  const rows=Math.ceil(ms.length/per);
+  const width=Math.round(M*2+clefW+tsW+per*W),height=Math.round(M*2+rows*RH+(rows-1)*gap);
+  cv.width=width;cv.height=height;
+  const g=cv.getContext("2d");g.fillStyle="#fff";g.fillRect(0,0,width,height);
+  for(let r=0;r<rows;r++){
+    const y=M+r*(RH+gap),yT=y+SH+sg,sy=yT+PT,bot=sy+(n-1)*T,s0=y+SM_T*TS,s1=s0+4*TS;
+    const row=ms.slice(r*per,(r+1)*per),x0=M,cx0=x0+clefW+tsW,xEnd=cx0+row.length*W;
+    g.strokeStyle="#222";g.lineWidth=2;
+    for(let k=0;k<n;k++){g.beginPath();g.moveTo(x0,sy+k*T);g.lineTo(xEnd,sy+k*T);g.stroke();}
+    if(hasS)for(let k=0;k<5;k++){g.beginPath();g.moveTo(x0,s0+k*TS);g.lineTo(xEnd,s0+k*TS);g.stroke();}
+    g.fillStyle="#222";g.font="bold "+Math.round(T*1.15)+"px sans-serif";g.textAlign="center";g.textBaseline="middle";
+    ["T","A","B"].forEach((ch,i)=>g.fillText(ch,x0+clefW/2,sy+(n-1)*T/2+(i-1)*T*1.15));
+    g.lineWidth=2.5;
+    g.beginPath();g.moveTo(x0,hasS?s0:sy);g.lineTo(x0,bot);g.stroke();
+    g.globalCompositeOperation="multiply";
+    if(hasS&&hd.cl)g.drawImage(hd.cl,x0+2,y,hd.cl.width*kH,SH);
+    if(r===0){
+      if(hd.ts)g.drawImage(hd.ts,x0+clefW+T*.2,yT);
+      if(hasS&&hd.tm)g.drawImage(hd.tm,x0+clefW+T*.2,y,hd.tm.width*kH,SH);
+    }
+    row.forEach((m,i)=>{
+      const cx=cx0+i*W,iw=W-pad*2,dw=m.c.width>iw?iw:Math.min(m.c.width*1.2,iw);
+      g.drawImage(m.c,cx+pad,yT,dw,H);
+      if(hasS&&m.s)g.drawImage(m.s,cx+pad,y,dw,SH);
+    });
+    g.globalCompositeOperation="source-over";
+    row.forEach((m,i)=>{const bx=cx0+(i+1)*W;g.beginPath();g.moveTo(bx,sy);g.lineTo(bx,bot);g.stroke();if(hasS){g.beginPath();g.moveTo(bx,s0);g.lineTo(bx,s1);g.stroke();}});
+  }
+  $("info").textContent="총 "+ms.length+"마디 · "+rows+"줄 · "+(hasS?"오선+타브 · ":"타브만 · ")+width+"×"+height+"px";
+}
+
+/* ---------- 입력/저장 ---------- */
+$("pick").onclick=()=>$("file").click();
+$("file").onchange=async e=>{
+  let files=[...e.target.files].sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true,sensitivity:"base"}));
+  e.target.value="";
+  const room=MAX-items.length;
+  if(files.length>room){$("note").textContent="이미지는 최대 "+MAX+"장까지라 "+room+"장만 추가했습니다.";files=files.slice(0,room);}
+  else $("note").textContent="파일명 순서로 정렬했습니다. 순서가 다르면 ↑↓로 바꾸세요.";
+  for(const f of files){
+    try{const {cv,blob}=await loadImg(f);items.push({id:++uid,name:f.name,cv,blob,thumb:URL.createObjectURL(blob),status:"wait"});}
+    catch(err){$("note").textContent=f.name+" 파일을 열 수 없습니다.";}
+  }
+  render();
+};
+$("extract").onclick=async()=>{
+  if(!sample||running)return;
+  running=true;render();
+  const q=items.filter(x=>x.status==="wait"||x.status==="err");let k=0;
+  const worker=async()=>{while(k<q.length){const it=q[k++];if(items.includes(it))await readOne(it);}};
+  await Promise.all([worker(),worker()]);
+  running=false;render();
+  const wn=items.reduce((a,i)=>a+(i.warns||0),0),er=items.filter(i=>i.status==="err").length;
+  $("note").textContent=(er?er+"장은 인식에 실패했습니다. ":"")+(wn?"⚠ 검사에서 의심되는 마디 "+wn+"개가 빨간 테두리로 표시됩니다. 마디를 눌러 빼거나 원본과 비교해 확인하세요.":"2중 검사를 통과했습니다. 의심되는 마디가 없습니다.");
+};
+$("strings").onchange=()=>{items.forEach(it=>{if(it.status==="done")it.status="wait";it.measures=null;it.head=null;});render();$("note").textContent="줄 수를 바꿨으니 타브 인식을 다시 눌러 주세요.";};
+$("perRow").onchange=compose;$("mode").onchange=compose;
+const CAP=(window.Capacitor&&window.Capacitor.Plugins)||{};
+const LS={get:k=>{try{return localStorage.getItem(k)||""}catch(e){return ""}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
+const b64=b=>new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result.split(",")[1]);r.onerror=rej;r.readAsDataURL(b);});
+$("save").onclick=async()=>{
+  const cv=$("out");
+  if(cv.style.display==="none"){$("note").textContent="저장할 악보가 아직 없습니다.";return;}
+  const blob=await new Promise(r=>cv.toBlob(r,"image/png"));
+  const name="merged-score-"+Date.now()+".png";
+  if(CAP.Filesystem&&CAP.Share){
+    try{
+      const r=await CAP.Filesystem.writeFile({path:name,data:await b64(blob),directory:"CACHE"});
+      await CAP.Share.share({title:"합친 악보",files:[r.uri]});
+    }catch(e){if(!/cancel/i.test(String(e&&e.message||e)))$("note").textContent="저장 실패: "+(e&&e.message||e);}
+    return;
+  }
+  const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;a.click();
+};
+function setupSample(){
+  const key=$("key").value.trim(),model=$("model").value;
+  LS.set("akey",key);LS.set("amodel",model);
+  if(!key){sample=null;$("note").textContent="⚙ 설정에서 Anthropic API 키를 먼저 입력해 주세요.";render();return;}
+  sample=async(prompt,o={})=>{
+    const content=[];
+    for(const img of o.images||[])content.push({type:"image",source:{type:"base64",media_type:img.type||"image/jpeg",data:await b64(img)}});
+    content.push({type:"text",text:prompt});
+    const res=await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"content-type":"application/json","x-api-key":key,"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},body:JSON.stringify({model,max_tokens:4096,messages:[{role:"user",content}]})});
+    if(!res.ok){const e=new Error("api "+res.status);e.status=res.status;e.code=res.status===429?"rate_limited":"api";throw e;}
+    const d=await res.json();
+    return {text:(d.content||[]).filter(c=>c.type==="text").map(c=>c.text).join("")};
+  };
+  $("note").textContent="";render();
+}
+$("key").value=LS.get("akey");$("model").value=LS.get("amodel")||"claude-sonnet-5-5";
+$("key").onchange=setupSample;$("model").onchange=setupSample;
+if(!$("key").value)$("cfg").open=true;
+setupSample();
+</script>
+</body>
+</html>

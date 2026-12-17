@@ -1,0 +1,6 @@
+{
+  "appId": "com.guitarscore.merger",
+  "appName": "기타 악보 합치기",
+  "webDir": "www",
+  "plugins": { "CapacitorHttp": { "enabled": true } }
+}
